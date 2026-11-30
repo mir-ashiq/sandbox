@@ -79,7 +79,7 @@ class Adapter(ABC):
         publish: Callable[[Message], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
         confirm_action: bool = False,
-        confirm_window_s: float = 3.0,
+        confirm_window_s: float = 5.0,
     ) -> None:
         if confirm_window_s <= 0:
             raise ValueError("confirm_window_s must be positive")

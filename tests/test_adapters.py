@@ -315,7 +315,7 @@ def test_confirmation_arms_then_executes(confirming: Recorder, clock: Clock) -> 
     assert not confirming.action_armed
     assert kinds(confirming) == ["action_armed", "action_confirmed"]
     armed = confirming.sent[0]
-    assert isinstance(armed, Event) and armed.data == {"window_s": 3.0}
+    assert isinstance(armed, Event) and armed.data == {"window_s": 5.0}
 
 
 def test_confirmation_expires_in_tick(confirming: Recorder, clock: Clock) -> None:
@@ -325,7 +325,7 @@ def test_confirmation_expires_in_tick(confirming: Recorder, clock: Clock) -> Non
     feed.status()
     confirming.tick()
     assert confirming.action_armed
-    clock.now += 2.5
+    clock.now += 4.5
     feed.status()
     confirming.tick()
     assert not confirming.action_armed
@@ -339,7 +339,7 @@ def test_confirmation_expires_in_tick(confirming: Recorder, clock: Clock) -> Non
 def test_late_second_action_only_rearms(confirming: Recorder, clock: Clock) -> None:
     feed = running(confirming, clock)
     feed.command("action")
-    clock.now += 3.5
+    clock.now += 5.5
     feed.status()
     feed.command("action")
     assert confirming.commands == []
@@ -387,10 +387,12 @@ def test_rest_then_movement_cancels(confirming: Recorder, clock: Clock) -> None:
 def test_rest_does_not_extend_the_window(confirming: Recorder, clock: Clock) -> None:
     feed = running(confirming, clock)
     feed.command("action")
-    clock.now += 2.0
-    feed.status()
-    feed.command("rest")
-    clock.now += 1.5
+    for _ in range(2):
+        clock.now += 1.5
+        feed.status()
+        feed.command("rest")
+    assert confirming.action_armed
+    clock.now += 2.5  # 5.5 s after the first action
     feed.status()
     feed.command("rest")
     assert not confirming.action_armed
@@ -464,7 +466,8 @@ def replay_emitter(adapter: Recorder, clock: Clock, scenario: str) -> None:
     ``tests/data/emitter_cadence.json`` holds their output for a decoder that
     decides ``rest`` every 0.25 s window: ``rest`` repeated every 0.5 s, a status
     every 0.25 s and a one-off ``action`` at 2.0 s, then again at 4.0 s
-    (``confirmed``) or 5.5 s (``too_late``). See its ``source`` field.
+    (``confirmed``), 5.5 s (``slow``) or 7.5 s (``too_late``). See its ``source``
+    field.
     """
     messages = json.loads(EMITTER_CADENCE.read_text(encoding="utf-8"))[scenario]
     start = clock.now
@@ -483,10 +486,19 @@ def test_action_is_confirmed_with_the_real_emitter_cadence(clock: Clock) -> None
     assert adapter.commands.count(("rest", 0.9)) > 4
 
 
+def test_slow_second_action_is_confirmed_with_the_default_window(clock: Clock) -> None:
+    adapter = Recorder(clock, allow_action=True, confirm=True)
+    replay_emitter(adapter, clock, "slow")
+    # 3.5 s after the first action: inside the default 5 s window (it was too late
+    # with the former 3 s, which left the user about 1 s to start the gesture).
+    assert kinds(adapter) == ["action_armed", "action_confirmed"]
+    assert ("action", 1.0) in adapter.commands
+
+
 def test_action_too_late_for_the_window_is_not_confirmed(clock: Clock) -> None:
     adapter = Recorder(clock, allow_action=True, confirm=True)
     replay_emitter(adapter, clock, "too_late")
-    # 3.5 s after the first action: the window (3 s) has closed, so the second
+    # 5.5 s after the first action: the window (5 s) has closed, so the second
     # action only arms a new confirmation.
     assert kinds(adapter) == ["action_armed", "action_cancelled", "action_armed"]
     assert adapter.sent[1].data == {"reason": "timeout"}  # type: ignore[union-attr]

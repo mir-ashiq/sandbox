@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Adapter(confirm_action=True)`: the default `confirm_window_s` is now 5 s
+  (was 3 s). With the jaw detector's 1 s refractory period and about 1 s to
+  perform a double clench, 3 s left the user about 1 s to start the second
+  gesture. The decoder cadence fixture gains a `slow` scenario (second `action`
+  3.5 s after the first, now confirmed).
+
 ### Fixed
 
 - `Adapter` stops on an invalid message instead of ignoring it, like the mock
