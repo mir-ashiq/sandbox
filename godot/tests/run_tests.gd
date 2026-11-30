@@ -26,9 +26,11 @@ func _run() -> void:
 	_om.clock = func() -> float: return _now
 	ObjectController.settings_path = "user://openmind_tests.cfg"
 	GraphicsQuality.settings_path = "user://openmind_tests.cfg"
+	ActionConfirmation.settings_path = "user://openmind_tests.cfg"
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(ObjectController.settings_path))
 
 	test_command_gate()
+	test_action_confirmation()
 	test_frames_and_heartbeat()
 	test_marker_and_event_frames()
 	test_theme()
@@ -39,6 +41,7 @@ func _run() -> void:
 	test_calibration_protocol()
 	await test_bird_scene()
 	test_chair()
+	await test_chair_confirmation()
 	await test_3d_worlds()
 	await test_boat()
 	test_demo()
@@ -95,6 +98,53 @@ func test_command_gate() -> void:
 	check(gate.accept(c.call("forward", 0.85, 3), true), "other commands keep theirs")
 	gate.reset()
 	check(gate.accept(c.call("left", 0.9, 0), true), "seq 0 accepted after reset")
+
+
+func test_action_confirmation() -> void:
+	var c := ActionConfirmation.new()
+	var log: Array = []
+	c.armed.connect(func(w: float) -> void: log.append("armed %s" % str(w)))
+	c.confirmed.connect(func() -> void: log.append("confirmed"))
+	c.cancelled.connect(func(reason: String) -> void: log.append(reason))
+	check(c.enabled and is_equal_approx(c.window_s, 5.0), "confirmation: on, 5 s by default")
+	check(not c.on_command("action", 0.0), "first action only arms")
+	check(c.is_armed() and is_equal_approx(c.remaining(1.0), 4.0), "armed, 4 s left after 1 s")
+	for t in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]:  # core repeats rest every 0.5 s
+		check(c.on_command("rest", t), "rest is applied while armed")
+	check(c.is_armed(), "repeated rest keeps it armed")
+	check(c.on_command("action", 4.0), "second action within the window is applied")
+	check(not c.is_armed() and log == ["armed 5.0", "confirmed"], "confirmed once")
+
+	log.clear()
+	c.on_command("action", 10.0)
+	c.update(14.9)
+	check(c.is_armed(), "still armed just before the window closes")
+	c.update(15.0)
+	check(not c.is_armed() and log.back() == "timeout", "window end cancels (timeout)")
+	check(not c.on_command("action", 15.5), "a late action only arms again")
+
+	log.clear()
+	check(c.on_command("forward", 16.0), "movement is applied")
+	check(log == ["other_command"], "movement cancels the armed action")
+	c.on_command("action", 17.0)
+	c.update(17.5, false)
+	check(log.back() == "context_lost", "leaving the context cancels")
+	check(c.on_command("action", 18.0, false) and not c.is_armed(),
+			"action outside its context passes through without arming")
+	c.on_command("action", 19.0)
+	c.cancel("heartbeat_lost")
+	check(log.back() == "heartbeat_lost" and not c.is_armed(), "explicit cancel")
+
+	c.enabled = false
+	check(c.on_command("action", 20.0) and not c.is_armed(), "off: action applied at once")
+	c.window_s = 100.0
+	check(is_equal_approx(c.window_s, ActionConfirmation.MAX_WINDOW_S), "window is clamped")
+
+	ActionConfirmation.save(false, 7.5)
+	var saved := ActionConfirmation.new()
+	saved.load_saved()
+	check(not saved.enabled and is_equal_approx(saved.window_s, 7.5), "setting is remembered")
+	ActionConfirmation.save(true, ActionConfirmation.DEFAULT_WINDOW_S)
 
 
 func test_frames_and_heartbeat() -> void:
@@ -412,7 +462,8 @@ func test_bird_scene() -> void:
 const APARTMENT := "res://data/apartments/apartment_default.json"
 ## Plan for the default apartment, also in examples/keys-wheelchair.yaml.
 const CHAIR_PLAN := [["rest", 1.0], ["forward", 7.0], ["rest", 0.5], ["action", 0.5],
-	["forward", 5.0], ["left", 2.0], ["forward", 3.0], ["rest", 1.0]]
+	["rest", 1.0], ["action", 0.5], ["forward", 5.0], ["left", 2.0], ["forward", 3.0],
+	["rest", 1.0]]
 
 
 func test_chair() -> void:
@@ -449,6 +500,60 @@ func test_chair() -> void:
 			chair.step(0.02)
 			course.update(chair.position, chair.state == ChairModel.MOVING, 0.02)
 	check(course.finished, "the keyboard plan completes the apartment course")
+
+
+## The wheelchair door needs two actions when the setting is on.
+func test_chair_confirmation() -> void:
+	ActionConfirmation.save(true, 5.0)
+	var scene: Node = load("res://scenes/wheelchair/wheelchair.tscn").instantiate()
+	root.add_child(scene)
+	await process_frame
+	var controller: ObjectController = scene.get_node("ObjectController")
+	var events: Array = []
+	controller.action_armed.connect(func(_w: float) -> void: events.append("armed"))
+	controller.action_confirmed.connect(func() -> void: events.append("confirmed"))
+	controller.action_cancelled.connect(func(reason: String) -> void: events.append(reason))
+	_go_live()
+	check(controller.confirms_action(), "wheelchair asks for a confirmation")
+	_command("action", 0.95, 100)
+	check(events.is_empty() and not controller.confirmation.is_armed(),
+			"no door in front: action is not armed")
+	# Drive to the door: the chair stops at its margin in front of it.
+	scene.chair.place(Vector2.ZERO, 0.0)
+	var door: Dictionary = scene.chair.doors[0]
+	var middle: Vector2 = (door["a"] + door["b"]) / 2.0
+	var across: Vector2 = (door["b"] - door["a"]).orthogonal().normalized()
+	var spot: Vector2 = middle + across * (scene.chair.radius + scene.chair.stop_margin)
+	scene.chair.place(spot, (middle - spot).angle())
+	check(not scene.chair.door_in_front().is_empty(), "chair faces the door")
+	_command("action", 0.95, 101)
+	check(controller.confirmation.is_armed() and not door["open"],
+			"first action in front of the door only arms")
+	for i in 6:
+		_now += 0.5
+		_status("running")
+		_command("rest", 0.9, 102 + i)
+	check(controller.confirmation.is_armed(), "rest keeps it armed")
+	_now += 0.5
+	_status("running")
+	_command("action", 0.95, 110)
+	check(door["open"] and events == ["armed", "confirmed"], "second action opens the door")
+
+	door["open"] = false
+	_command("action", 0.95, 111)
+	_now += 2.5  # heartbeat lost
+	_om._update_alive()
+	check(not controller.confirmation.is_armed() and events.back() == "heartbeat_lost",
+			"lost heartbeat cancels")
+	_status("running")
+
+	ActionConfirmation.save(false, 5.0)
+	controller.reload_confirmation()
+	_command("action", 0.95, 0)
+	check(door["open"], "setting off: the first action opens the door")
+	ActionConfirmation.save(true, 5.0)
+	scene.queue_free()
+	await process_frame
 
 
 func _bandpower(rel: Dictionary, bad: Array = []) -> Dictionary:
@@ -788,6 +893,30 @@ func test_cockpit() -> void:
 	check(GraphicsQuality.load_saved() == GraphicsQuality.LIGHT, "graphics choice remembered")
 	main.set_quality(GraphicsQuality.REALISTIC)
 	check(Engine.max_fps == 60, "realistic graphics: 60 fps")
+	main.switch_scene("wheelchair")
+	await process_frame
+	check(main.command_panel.confirm_label.visible
+			and "second action within 5.0 s" in main.command_panel.confirm_label.text,
+			"command panel says the action needs a confirmation")
+	main.set_action_confirmation(true, 3.5)
+	var controller: ObjectController = main.current_scene.get_node("ObjectController")
+	check(is_equal_approx(controller.confirmation.window_s, 3.5), "window applied to the scene")
+	main.set_action_confirmation(false, 3.5)
+	check(not controller.confirms_action() and not main.command_panel.confirm_label.visible,
+			"confirmation can be turned off")
+	main.queue_free()
+	await process_frame
+	main = load("res://app/main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	var menu: PopupMenu = main._settings_menu
+	check(not menu.is_item_checked(menu.get_item_index(main.MenuId.SETTINGS_CONFIRM))
+			and "3.5 s" in menu.get_item_text(menu.get_item_index(main.MenuId.SETTINGS_CONFIRM_WINDOW)),
+			"confirmation setting survives a restart")
+	main.set_action_confirmation(true, ActionConfirmation.DEFAULT_WINDOW_S)
+	main.switch_scene("robot_twin")
+	await process_frame
+	check(not main.command_panel.confirm_label.visible, "robot twin: no confirmation")
 	main.set_panels_visible(false)
 	check(not main.panels.visible, "panels can be hidden")
 	main.queue_free()

@@ -7,6 +7,8 @@ extends VBoxContainer
 var command_label := Label.new()
 var confidence_bar := ProgressBar.new()
 var decoder_label := Label.new()
+## Action confirmation of the scene: armed state and time left, in words.
+var confirm_label := Label.new()
 ## Starts or stops the built-in demo decoder.
 var demo_button := Button.new()
 ## Gives the demo the command to send (the scene's cue), or "" for its loop.
@@ -36,6 +38,9 @@ func _ready() -> void:
 	add_child(command_label)
 	add_child(confidence_bar)
 	add_child(decoder_label)
+	confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	confirm_label.visible = false
+	add_child(confirm_label)
 	_build_thresholds()
 	var openmind := get_node_or_null("/root/OpenMind")
 	if openmind != null:
@@ -77,11 +82,34 @@ func _on_alive(alive: bool) -> void:
 		decoder_label.text = "Decoder: silent (objects stopped)"
 
 
+func _process(_delta: float) -> void:
+	refresh_confirmation()
+
+
+## Show whether `action` needs a confirmation in the scene, and when armed, the
+## seconds left (text, not colour only).
+func refresh_confirmation() -> void:
+	if _controller == null or not is_instance_valid(_controller) or not _controller.confirms_action():
+		confirm_label.visible = false
+		return
+	confirm_label.visible = true
+	var confirmation := _controller.confirmation
+	if confirmation.is_armed():
+		confirm_label.text = "ACTION ARMED: send action again within %.1f s to confirm" % (
+				confirmation.remaining(_controller.now()))
+		confirm_label.add_theme_color_override("font_color", OpenMindTheme.TEXT)
+	else:
+		confirm_label.text = "Action needs confirmation: a second action within %s s" % (
+				str(confirmation.window_s))
+		confirm_label.add_theme_color_override("font_color", OpenMindTheme.TEXT_MUTED)
+
+
 ## Show and edit the thresholds of [param controller] (null: none to show).
 func bind_controller(controller: ObjectController) -> void:
 	_controller = controller
 	_thresholds_box.visible = controller != null
 	_refresh_thresholds()
+	refresh_confirmation()
 	if controller != null and not controller.thresholds_changed.is_connected(
 			_refresh_thresholds):
 		controller.thresholds_changed.connect(_refresh_thresholds)

@@ -67,13 +67,23 @@ resolution, 30 fps), for when the decoder trains on the same machine. The choice
 is remembered. The project uses the Forward+ renderer (`godot --rendering-method
 gl_compatibility` runs it on older GPUs, with simpler lighting).
 
+**Settings → Action confirmation** protects actions that are not easily undone
+(today the wheelchair doors), with the rules of the Python `Adapter`
+([create-your-object.md](create-your-object.md#confirming-action-optional)): the
+first `action` only arms it, a second one within the window confirms it; `rest`
+keeps it armed; a movement, the end of the window, leaving the door, a lost
+heartbeat or a decoder that is not `running` cancel it. On by default, with a
+5 s window (**Settings → Action confirmation window…**, 1 to 15 s); both are
+remembered. Scenes whose `action` is bounded (robot U-turn, bird dive, boat
+anchor) do not use it.
+
 ## Panels
 
 | Panel | Content |
 |---|---|
 | 3D brain | band power at the sensors ([details](brain-panel.md)) |
 | Signal | scrolling EEG channels, 5 or 10 s, scale ±25 to ±200 µV; a flat (< 0.3 µV over 1 s) or saturated (> 400 µV) channel is named in orange. Needs `bridge --eeg` and a Plug stream. |
-| Command | last decoded command, confidence, decoder state, and one **confidence threshold slider per command** for the current scene (remembered per scene; `rest` has none) |
+| Command | last decoded command, confidence, decoder state, whether `action` needs a confirmation in the scene (and, once armed, the seconds left), and one **confidence threshold slider per command** for the current scene (remembered per scene; `rest` has none) |
 | Progress | score from `openmind/v1/score` |
 | Connection | bridge, broker and decoder heartbeat |
 
@@ -84,7 +94,7 @@ gl_compatibility` runs it on older GPUs, with simpler lighting).
 | Profile | user announced by the decoder |
 | Calibration | guided calibration (bird scene), send a test marker |
 | Objects | robot twin (Ctrl+1), bird (Ctrl+2), wheelchair (Ctrl+3), boat (Ctrl+4) |
-| Settings | bridge address, reconnect, show / hide panels (Ctrl+P), full screen (F11), quit (Ctrl+Q) |
+| Settings | demo mode (Ctrl+D), graphics, action confirmation on / off and its window, bridge address, reconnect, show / hide panels (Ctrl+P), full screen (F11), quit (Ctrl+Q) |
 
 Menus open with the mouse, or with Tab and the arrow keys; entries are at least
 44 px high, and text has a contrast ratio of at least 7:1 on the panels.

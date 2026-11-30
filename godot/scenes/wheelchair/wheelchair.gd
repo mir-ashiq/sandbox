@@ -2,8 +2,12 @@ extends Control
 ## Wheelchair scene: drive through an apartment, open doors with `action`.
 ##
 ## Commands come through the ObjectController (decoder alive, confidence ≥ 0.8
-## per command, newer seq; below it a command is ignored). `rest` stops at once; `action` opens the closed door in front and
-## is ignored elsewhere. The run is timed and logged on openmind/v1/events with
+## per command, newer seq; below it a command is ignored). `rest` stops at once;
+## `action` opens the closed door in front and is ignored elsewhere. Opening a
+## door is not easily undone, so with the cockpit setting on (default) the first
+## `action` in front of a door only arms it and a second one within the window
+## (default 5 s) opens it (events `action_armed`, `action_confirmed`,
+## `action_cancelled`). The run is timed and logged on openmind/v1/events with
 ## "object": "wheelchair". R restarts.
 
 const OBJECT_NAME := "wheelchair"
@@ -49,6 +53,12 @@ func _ready() -> void:
 	_controller.command_refused.connect(_on_refused)
 	_controller.safety_stop.connect(func(_r: String) -> void: _stop())
 	_controller.resumed.connect(chair.resume)
+	_controller.action_allowed = func() -> bool: return not chair.door_in_front().is_empty()
+	_controller.action_armed.connect(func(window: float) -> void:
+			_send("action_armed", {"window_s": window}))
+	_controller.action_confirmed.connect(func() -> void: _send("action_confirmed", {}))
+	_controller.action_cancelled.connect(func(reason: String) -> void:
+			_send("action_cancelled", {"reason": reason}))
 	restart()
 	if not _controller.stopped:
 		chair.resume()
@@ -60,6 +70,7 @@ func restart() -> void:
 	chair.collisions_avoided = 0
 	ignored_actions = 0
 	course.reset()
+	_controller.confirmation.cancel("stopped")
 	if _controller.stopped:
 		chair.halt()
 
@@ -138,6 +149,9 @@ func _refresh_hud() -> void:
 	var free := "—" if chair.clearance == INF else "%.2f m" % chair.clearance
 	_status.text = "%s%s · %s · %.2f m/s · free ahead %s" % [
 		chair.state, reason, chair.command, chair.speed, free]
+	if _controller.confirmation.is_armed():
+		_status.text += " · DOOR: send action again within %.0f s to open" % ceilf(
+				_controller.confirmation.remaining(_controller.now()))
 	var target := "finished" if course.finished else "next: %s" % _view.names[course.next_index]
 	_progress.text = "%s · %.1f s · errors %d · stops %d · R: restart · C: camera" % [
 		target, course.elapsed, course.errors, chair.collisions_avoided]

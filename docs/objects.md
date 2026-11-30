@@ -103,7 +103,7 @@ living room, a closed door, a bedroom. Confidence threshold 0.8.
 | `left` / `right` | turn in place (45°/s) |
 | `forward` | drive, speeding up to 0.5 m/s |
 | `rest` | **stop at once** |
-| `action` | open the closed door in front (within 0.9 m and 40° of the heading); ignored elsewhere |
+| `action` | open the closed door in front (within 0.9 m and 40° of the heading); ignored elsewhere. With the confirmation on (default), the first `action` only arms it and a second one within 5 s opens the door |
 
 The chair never gets closer than 0.25 m to a wall or a closed door (three
 parallel rays look ahead of its footprint). The run through the waypoints
@@ -112,7 +112,8 @@ parallel rays look ahead of its footprint). The run through the waypoints
 
 Events, with `"object": "wheelchair"`: `telemetry` (position, heading, speed,
 `clearance_m`, state), `state`, `start`, `waypoint`, `door_opened` (`door`),
-`action_ignored`, `finish` (`time_s`, `errors`, `collisions_avoided`,
+`action_ignored`, `action_armed` (`window_s`), `action_confirmed`,
+`action_cancelled` (`reason`), `finish` (`time_s`, `errors`, `collisions_avoided`,
 `ignored_actions`).
 
 ## Mock robot

@@ -17,6 +17,7 @@ script = ExtResource("1_chair")
 [node name="ObjectController" type="Node" parent="."]
 script = ExtResource("2_ctrl")
 min_confidence = 0.8
+confirm_action = true
 
 [node name="ChairWorld" type="Node3D" parent="."]
 script = ExtResource("4_world")
