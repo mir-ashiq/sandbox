@@ -9,12 +9,20 @@ extends Node
 ## [signal safety_stop] as soon as the decoder is no longer alive. Thresholds can
 ## be changed at run time (command panel) and are remembered per scene in
 ## user://openmind.cfg. Works for 2D and 3D scenes alike.
+##
+## A scene whose `action` is not easily undone sets [member confirm_action]: an
+## [ActionConfirmation] then holds the first `action` back until a second one
+## confirms it (Settings menu: on / off and the window, default 5 s).
 
 signal command_accepted(command: Dictionary)
 signal command_refused(command: Dictionary, reason: String)
 signal safety_stop(reason: String)
 signal resumed
 signal thresholds_changed
+## The first `action` armed the confirmation (only with [member confirm_action]).
+signal action_armed(window_s: float)
+signal action_confirmed
+signal action_cancelled(reason: String)
 
 ## Where thresholds are remembered; tests point it to a scratch file.
 static var settings_path := "user://openmind.cfg"
@@ -32,6 +40,13 @@ static var settings_path := "user://openmind.cfg"
 ## Virtual scenes (the calibration bird) also give feedback while the decoder is
 ## `calibrating`; never set it on a scene that mirrors a real object.
 @export var virtual_scene := false
+## Ask for a confirmation of `action` (when the cockpit setting is on).
+@export var confirm_action := false
+
+## Whether the scene's context allows the action now (empty: always). A first
+## `action` outside its context does not arm; leaving the context cancels.
+var action_allowed: Callable = Callable()
+var confirmation := ActionConfirmation.new()
 
 var gate := CommandGate.new()
 var stopped := true
@@ -46,6 +61,10 @@ func _ready() -> void:
 	if settings_key.is_empty() and get_parent() != null:
 		settings_key = str(get_parent().name)
 	_load_thresholds()
+	confirmation.armed.connect(func(window: float) -> void: action_armed.emit(window))
+	confirmation.confirmed.connect(func() -> void: action_confirmed.emit())
+	confirmation.cancelled.connect(func(reason: String) -> void: action_cancelled.emit(reason))
+	reload_confirmation()
 	_openmind = get_node_or_null("/root/OpenMind")
 	if _openmind == null:
 		push_warning("ObjectController: OpenMind autoload not found")
@@ -55,6 +74,30 @@ func _ready() -> void:
 	_openmind.status_changed.connect(_on_status)
 	if _alive():
 		stopped = false
+
+
+## Re-read the confirmation setting (after a change in the Settings menu).
+func reload_confirmation() -> void:
+	confirmation.load_saved()
+	if not confirm_action:
+		confirmation.enabled = false
+
+
+## Whether `action` currently needs a confirmation in this scene.
+func confirms_action() -> bool:
+	return confirm_action and confirmation.enabled
+
+
+## Seconds of the monotonic clock shared with the OpenMind autoload.
+func now() -> float:
+	if _openmind != null:
+		return float(_openmind.clock.call())
+	return Time.get_ticks_msec() / 1000.0
+
+
+func _process(_delta: float) -> void:
+	if confirmation.is_armed():
+		confirmation.update(now(), _action_allowed())
 
 
 func threshold(command: String) -> float:
@@ -111,9 +154,15 @@ func _alive() -> bool:
 	return _openmind.feedback_alive() if virtual_scene else _openmind.decoder_alive
 
 
+func _action_allowed() -> bool:
+	return action_allowed.call() if action_allowed.is_valid() else true
+
+
 func _on_command(command: Dictionary) -> void:
 	if gate.accept(command, _alive()):
-		command_accepted.emit(command)
+		var name := str(command.get("command", ""))
+		if confirmation.on_command(name, now(), _action_allowed()):
+			command_accepted.emit(command)
 	else:
 		command_refused.emit(command, gate.last_refusal)
 
@@ -131,4 +180,8 @@ func _on_alive_changed(_alive_now: bool) -> void:
 		resumed.emit()
 	elif not alive and not stopped:
 		stopped = true
+		var state := ""
+		if _openmind != null:
+			state = str(_openmind.last_status.get("state", ""))
+		confirmation.cancel("heartbeat_lost" if state == "running" else "decoder_not_running")
 		safety_stop.emit("decoder")

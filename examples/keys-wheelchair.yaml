@@ -7,7 +7,9 @@ steps:
   - {command: rest, duration: 1}
   - {command: forward, duration: 7}     # living room, then stops before the closed door
   - {command: rest, duration: 0.5}
-  - {command: action, duration: 0.5}    # opens the bedroom door
+  - {command: action, duration: 0.5}    # arms the confirmation in front of the door
+  - {command: rest, duration: 1}
+  - {command: action, duration: 0.5}    # confirms: opens the bedroom door
   - {command: forward, duration: 5}     # bedroom
   - {command: left, duration: 2}        # 90° at 45°/s
   - {command: forward, duration: 3}     # bedside

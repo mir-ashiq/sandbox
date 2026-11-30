@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Adapter(confirm_action=True)`: the default `confirm_window_s` is now 5 s
+  (was 3 s). With the jaw detector's 1 s refractory period and about 1 s to
+  perform a double clench, 3 s left the user about 1 s to start the second
+  gesture. The decoder cadence fixture gains a `slow` scenario (second `action`
+  3.5 s after the first, now confirmed).
+
 ### Fixed
 
 - `Adapter` stops on an invalid message instead of ignoring it, like the mock
@@ -23,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Godot cockpit: optional confirmation of `action` (`ActionConfirmation`, in the
+  shared `ObjectController`), with the rules of the Python `Adapter`. The
+  wheelchair doors use it: the first `action` in front of a door arms it, a
+  second one within the window opens the door (events `action_armed`,
+  `action_confirmed`, `action_cancelled`). **Settings** menu: on / off (default
+  on) and the window (default 5 s), remembered between runs; the command panel
+  shows the armed state and the seconds left in words.
+  `examples/keys-wheelchair.yaml` sends the second `action`.
 - `EegRelay(source_id=...)` relays only the EEG stream with that LSL `source_id`;
   the relay test uses it, so it no longer picks up another `openmind-eeg` stream
   running on the machine (plug, say).

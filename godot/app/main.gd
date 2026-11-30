@@ -29,6 +29,8 @@ enum MenuId {
 	SETTINGS_REALISTIC = 405,
 	SETTINGS_DEMO = 407,
 	SETTINGS_LIGHT = 406,
+	SETTINGS_CONFIRM = 408,
+	SETTINGS_CONFIRM_WINDOW = 409,
 }
 
 var current_scene_id := ""
@@ -48,6 +50,8 @@ var _profile_menu: PopupMenu
 var _settings_menu: PopupMenu
 var _bridge_dialog: ConfirmationDialog
 var _bridge_edit: LineEdit
+var _window_dialog: ConfirmationDialog
+var _window_spin: SpinBox
 var _openmind: Node = null
 
 
@@ -58,6 +62,7 @@ func _ready() -> void:
 	_build_layout()
 	_build_dialogs()
 	set_quality(GraphicsQuality.load_saved(), false)
+	_refresh_confirmation_menu()
 	if _openmind != null:
 		_openmind.status_changed.connect(_on_status)
 	switch_scene(DEFAULT_SCENE)
@@ -85,6 +90,39 @@ func switch_scene(scene_id: String) -> bool:
 	get_window().title = "OpenMind Sandbox — %s" % SCENES[scene_id][0]
 	scene_changed.emit(scene_id)
 	return true
+
+
+## Turn the confirmation of `action` on or off and set its window (seconds);
+## remembered between runs and applied to the current scene at once.
+func set_action_confirmation(enabled: bool, window_s: float) -> void:
+	ActionConfirmation.save(enabled, window_s)
+	var controller := _controller()
+	if controller != null:
+		controller.reload_confirmation()
+	_refresh_confirmation_menu()
+	command_panel.refresh_confirmation()
+
+
+func _controller() -> ObjectController:
+	if current_scene == null:
+		return null
+	return current_scene.get_node_or_null("ObjectController") as ObjectController
+
+
+func _saved_confirmation() -> ActionConfirmation:
+	var saved := ActionConfirmation.new()
+	saved.load_saved()
+	return saved
+
+
+func _refresh_confirmation_menu() -> void:
+	if _settings_menu == null:
+		return
+	var saved := _saved_confirmation()
+	var index := _settings_menu.get_item_index(MenuId.SETTINGS_CONFIRM)
+	_settings_menu.set_item_checked(index, saved.enabled)
+	_settings_menu.set_item_text(_settings_menu.get_item_index(MenuId.SETTINGS_CONFIRM_WINDOW),
+			"Action confirmation window: %s s…" % str(saved.window_s))
 
 
 ## Switch between realistic and light graphics (remembered when [param save]).
@@ -203,6 +241,10 @@ func _build_menu_bar() -> MenuBar:
 	settings.add_radio_check_item("Graphics: light (while the decoder trains)",
 			MenuId.SETTINGS_LIGHT)
 	settings.add_separator()
+	settings.add_check_item("Action confirmation (doors): a second action confirms",
+			MenuId.SETTINGS_CONFIRM)
+	settings.add_item("Action confirmation window…", MenuId.SETTINGS_CONFIRM_WINDOW)
+	settings.add_separator()
 	settings.add_item("Bridge address…", MenuId.SETTINGS_BRIDGE)
 	settings.add_item("Reconnect to the bridge", MenuId.SETTINGS_RECONNECT)
 	settings.add_item("Show / hide panels", MenuId.SETTINGS_PANELS, KEY_MASK_CTRL | KEY_P)
@@ -229,6 +271,26 @@ func _build_dialogs() -> void:
 	_bridge_dialog.register_text_enter(_bridge_edit)
 	_bridge_dialog.confirmed.connect(_on_bridge_confirmed)
 	add_child(_bridge_dialog)
+
+	_window_dialog = ConfirmationDialog.new()
+	_window_dialog.title = "Action confirmation window"
+	var box := VBoxContainer.new()
+	var help := Label.new()
+	help.text = "Seconds to send the second action (%s to %s)." % [
+			str(ActionConfirmation.MIN_WINDOW_S), str(ActionConfirmation.MAX_WINDOW_S)]
+	box.add_child(help)
+	_window_spin = SpinBox.new()
+	_window_spin.min_value = ActionConfirmation.MIN_WINDOW_S
+	_window_spin.max_value = ActionConfirmation.MAX_WINDOW_S
+	_window_spin.step = 0.5
+	_window_spin.suffix = "s"
+	_window_spin.custom_minimum_size = Vector2(200, OpenMindTheme.MIN_TARGET)
+	box.add_child(_window_spin)
+	_window_dialog.add_child(box)
+	_window_dialog.register_text_enter(_window_spin.get_line_edit())
+	_window_dialog.confirmed.connect(func() -> void:
+			set_action_confirmation(_saved_confirmation().enabled, _window_spin.value))
+	add_child(_window_dialog)
 
 
 # --- Actions -----------------------------------------------------------------------
@@ -257,6 +319,13 @@ func _on_menu(id: int) -> void:
 			set_quality(GraphicsQuality.REALISTIC)
 		MenuId.SETTINGS_LIGHT:
 			set_quality(GraphicsQuality.LIGHT)
+		MenuId.SETTINGS_CONFIRM:
+			var saved := _saved_confirmation()
+			set_action_confirmation(not saved.enabled, saved.window_s)
+		MenuId.SETTINGS_CONFIRM_WINDOW:
+			_window_spin.value = _saved_confirmation().window_s
+			_window_dialog.popup_centered()
+			_window_spin.get_line_edit().grab_focus()
 		MenuId.SETTINGS_PANELS:
 			set_panels_visible(not panels.visible)
 		MenuId.SETTINGS_FULLSCREEN:

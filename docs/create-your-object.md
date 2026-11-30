@@ -27,7 +27,7 @@ For an object acting in the real world, when the action cannot be undone (open a
 door, toggle mains power, release something), ask for a confirmation:
 
 ```python
-super().__init__("my-object", confirm_action=True, confirm_window_s=3.0)
+super().__init__("my-object", confirm_action=True, confirm_window_s=5.0)
 ```
 
 The first accepted `action` then does not run `on_action`: the adapter is
@@ -47,11 +47,13 @@ clench, recognised about 0.15 s after the second clench ends. After recognising
 one, the detector ignores clenches for 1 s, and a double clench takes about 1 s to
 perform (two clenches of 0.2-0.4 s with a release of at least 0.3 s). So the
 second `action` arrives at the earliest about 2 s after the first, and with the
-default `confirm_window_s=3.0` the user must start the second double clench
-between 1 s and about 2 s after the first was recognised. Raise
-`confirm_window_s` if your users need more time. `tests/test_adapters.py`
-replays the decoder's real output (`rest` repeated every 0.5 s, then a second
-`action` 2 s or 3.5 s after the first) to check this.
+default `confirm_window_s=5.0` the user can start the second double clench
+between 1 s and about 4 s after the first was recognised (with 3 s they had
+only about 1 s, too tight). Raise `confirm_window_s` if your users need more
+time; lower it only if a forgotten armed action is a concern.
+`tests/test_adapters.py` replays the decoder's real output (`rest` repeated
+every 0.5 s, then a second `action` 2 s, 3.5 s or 5.5 s after the first) to
+check this.
 
 Off by default. The wheeled robot does not use it: its `action` (a U-turn) is
 bounded and stopped by the obstacle sensor.
