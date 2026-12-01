@@ -34,8 +34,8 @@ values compiled from `robot.yaml` and never takes new ones over the network.
 
 To connect another object (a lamp, a toy, a game), subclass `Adapter`: it applies
 the safety rules above for you. See [Create your object](create-your-object.md).
-The mock robot predates it and has its own copy of these rules; it could later be
-rebuilt on `Adapter`.
+The mock robot uses the same `Adapter` rules, with the thresholds and heartbeat
+timeout of `robot.yaml`.
 
 ## Robot twin (Godot)
 
