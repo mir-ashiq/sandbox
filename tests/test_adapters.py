@@ -25,9 +25,21 @@ class Clock:
 
 
 class Recorder(Adapter):
-    def __init__(self, clock: Clock, allow_action: bool = False, confirm: bool = False) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        allow_action: bool = False,
+        confirm: bool = False,
+        heartbeat_timeout_s: float = 2.0,
+    ) -> None:
         self.sent: list[Message] = []
-        super().__init__("recorder", clock=clock, publish=self.sent.append, confirm_action=confirm)
+        super().__init__(
+            "recorder",
+            clock=clock,
+            publish=self.sent.append,
+            confirm_action=confirm,
+            heartbeat_timeout_s=heartbeat_timeout_s,
+        )
         self.armed_calls = 0
         self.commands: list[tuple[str, float]] = []
         self.stops = 0
@@ -160,7 +172,7 @@ def test_action_needs_context(adapter: Recorder, feed: Feeder) -> None:
 def test_invalid_message_stops_until_running_status(
     adapter: Recorder, feed: Feeder, payload: bytes
 ) -> None:
-    # Same rule as the mock robot: stop, refuse commands until a valid running status.
+    # Stop, and refuse commands until a valid running status (the mock robot too).
     feed.status()
     feed.command("forward")
     assert not adapter.stopped
@@ -193,6 +205,59 @@ def test_message_on_another_topic_is_ignored(adapter: Recorder, feed: Feeder) ->
     assert not adapter.stopped
     feed.command("forward")
     assert len(adapter.commands) == 2
+
+
+def test_per_command_thresholds_override_the_default(clock: Clock) -> None:
+    adapter = Recorder(clock)
+    adapter.thresholds = {"forward": 0.9}
+    feed = Feeder(adapter, clock)
+    feed.status()
+    feed.command("forward", confidence=0.85)  # below its own threshold
+    feed.command("left", confidence=0.75)  # above min_confidence (0.7)
+    feed.command("rest", confidence=0.1)  # no threshold
+    assert adapter.commands == [("left", 0.75), ("rest", 0.1)]
+    assert adapter.ignored_low_confidence == 1
+    assert adapter.threshold("forward") == 0.9
+    assert adapter.threshold("right") == 0.7
+    assert adapter.threshold("rest") == 0.0
+
+
+def test_shorter_heartbeat_timeout(clock: Clock) -> None:
+    adapter = Recorder(clock, heartbeat_timeout_s=0.5)
+    feed = Feeder(adapter, clock)
+    feed.status()
+    clock.now += 0.6
+    assert not adapter.heartbeat_alive
+    adapter.tick()
+    assert adapter.stopped
+
+
+@pytest.mark.parametrize("timeout", [0.0, 2.5])
+def test_heartbeat_timeout_must_stay_within_the_protocol(clock: Clock, timeout: float) -> None:
+    with pytest.raises(ValueError):
+        Recorder(clock, heartbeat_timeout_s=timeout)
+
+
+def test_fault_stops_until_running_status_with_its_reason(adapter: Recorder, feed: Feeder) -> None:
+    feed.status()
+    feed.command("forward")
+    adapter.fault("disconnected")
+    assert adapter.stopped and adapter.fault_reason == "disconnected"
+    feed.command("forward")
+    assert len(adapter.commands) == 1  # refused
+    feed.status()
+    assert adapter.fault_reason is None
+    feed.command("forward")
+    assert len(adapter.commands) == 2
+
+
+def test_receive_decoded_messages_and_decoder_state(adapter: Recorder, clock: Clock) -> None:
+    assert adapter.decoder_state is None
+    adapter.receive(Status(state="running", model="test", user="P00"))
+    adapter.receive(Command(command="left", confidence=0.9, user="P00", seq=1))
+    assert adapter.commands == [("left", 0.9)]
+    adapter.receive(Status(state="degraded", model="test", user="P00"))
+    assert adapter.decoder_state == "degraded" and adapter.stopped
 
 
 def test_failing_hook_stops_object(clock: Clock) -> None:

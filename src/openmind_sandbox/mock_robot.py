@@ -15,7 +15,8 @@ A command stays in force until the next accepted one. A U-turn is a short
 maneuver: ``rest``, ``left`` and ``action`` do not cut it, ``right`` (the opposite
 rotation) cancels it and stops, ``forward`` interrupts it, and so does any safety
 stop. Safety, applied before any
-motion (see ``docs/protocol.md`` of OpenMind Core, section 4):
+motion (see ``docs/protocol.md`` of OpenMind Core, section 4); rules 1 to 4 are
+those of :class:`~openmind_sandbox.adapters.Adapter`, which the robot drives:
 
 1. no ``running`` status for ``status_timeout_s`` (or none yet): stop
    (``SAFETY_STOP``, reason ``no_status``); a non-running status stops at once;
@@ -39,10 +40,11 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Final
+from typing import Any, Final, cast
 
-from openmind_protocol import Command, CommandName, Event, Status, Watchdog
+from openmind_protocol import Command, CommandName, Event, Status
 
+from openmind_sandbox.adapters.base import Adapter
 from openmind_sandbox.config import RobotConfig
 
 #: ``object`` field of the events published by the mock robot.
@@ -144,12 +146,8 @@ class MockRobot:
     speed: float = field(init=False, default=0.0)
     turn_rate: float = field(init=False, default=0.0)
     obstacle: float | None = field(init=False, default=None)
-    _watchdog: Watchdog = field(init=False, repr=False)
-    _fault: str | None = field(init=False, default=None, repr=False)
-    ignored_low_confidence: int = field(init=False, default=0)
+    _safety: _RobotAdapter = field(init=False, repr=False)
     _uturn_left: float = field(init=False, default=0.0, repr=False)
-    _was_alive: bool = field(init=False, default=False, repr=False)
-    _last_state: str | None = field(init=False, default=None, repr=False)
     _last_step: float | None = field(init=False, default=None, repr=False)
     _lock: threading.Lock = field(init=False, default_factory=threading.Lock, repr=False)
     _transitions: list[tuple[RobotState, str | None]] = field(
@@ -157,28 +155,20 @@ class MockRobot:
     )
 
     def __post_init__(self) -> None:
-        safety = self.config.safety
-        self._watchdog = Watchdog(
-            min_confidence=0.0,  # thresholds are per command, see on_command
-            timeout=safety.status_timeout_s,
-            clock=self.clock,
-        )
+        self._safety = _RobotAdapter(self)
         self.obstacle = self._measure()
 
     # -- inputs ------------------------------------------------------------------
 
+    @property
+    def ignored_low_confidence(self) -> int:
+        """Commands ignored because they were below their confidence threshold."""
+        return self._safety.ignored_low_confidence
+
     def on_status(self, status: Status) -> None:
         """Record a decoder heartbeat."""
         with self._lock:
-            if not self._watchdog.alive:
-                # The decoder was silent (or restarted): its seq starts over.
-                self._watchdog.reset_sequence()
-            self._watchdog.on_status(status)
-            self._last_state = status.state
-            if status.state == "running":
-                self._fault = None
-            else:
-                self._stop_command()
+            self._safety.receive(status)
 
     def on_command(self, command: Command) -> None:
         """Apply a decoded command if the safety rules allow it.
@@ -188,29 +178,24 @@ class MockRobot:
         ``right`` (the opposite rotation) cancels it and ``forward`` interrupts it.
         """
         with self._lock:
-            if not self._watchdog.alive or self._fault is not None:
-                return
-            if command.confidence < self.config.safety.threshold(command.command):
-                self.ignored_low_confidence += 1
-                return
-            if not self._watchdog.accept(command):
-                return  # stale or duplicate seq
-            name = command.command
-            if self.command == "action":
-                if name in ("rest", "left", "action"):
-                    return
-                if name == "right":
-                    self._stop_command()  # the opposite rotation cancels the U-turn
-                    return
-            if name == "action":
-                self._uturn_left = math.radians(self.config.motion.uturn_deg)
-            self.command = name
+            self._safety.receive(command)
 
     def on_fault(self, reason: str) -> None:
         """Fail safe: stop on an invalid message or a lost broker connection."""
         with self._lock:
-            self._fault = reason
-            self._stop_command()
+            self._safety.fault(reason)
+
+    def _apply(self, name: CommandName) -> None:
+        """Apply a command accepted by the safety rules (called with the lock held)."""
+        if self.command == "action":
+            if name in ("rest", "left", "action"):
+                return
+            if name == "right":
+                self._stop_command()  # the opposite rotation cancels the U-turn
+                return
+        if name == "action":
+            self._uturn_left = math.radians(self.config.motion.uturn_deg)
+        self.command = name
 
     # -- simulation --------------------------------------------------------------
 
@@ -220,6 +205,7 @@ class MockRobot:
             now = self.clock()
             dt = 0.0 if self._last_step is None else max(0.0, now - self._last_step)
             self._last_step = now
+            self._safety.tick()
             self._update(dt)
 
     def _update(self, dt: float) -> None:
@@ -278,11 +264,12 @@ class MockRobot:
         self.obstacle = self._measure()
 
     def _safety_reason(self) -> str | None:
-        if self._fault is not None:
-            return self._fault
-        if self._last_state is not None and self._last_state != "running":
-            return f"decoder_{self._last_state}"
-        if not self._watchdog.alive:
+        safety = self._safety
+        if safety.fault_reason is not None:
+            return safety.fault_reason
+        if safety.decoder_state is not None and safety.decoder_state != "running":
+            return f"decoder_{safety.decoder_state}"
+        if not safety.heartbeat_alive:
             return "no_status"
         return None
 
@@ -338,6 +325,37 @@ class MockRobot:
         return Event(
             object=OBJECT_NAME, kind="state", data={"state": state.value, "reason": reason}
         )
+
+
+class _RobotAdapter(Adapter):
+    """Safety rules of :class:`Adapter`, with the thresholds and timeout of ``robot.yaml``.
+
+    ``action`` (the U-turn) needs no context, and no confirmation: it is a short,
+    harmless maneuver that ``right`` or ``forward`` interrupts.
+    """
+
+    def __init__(self, robot: MockRobot) -> None:
+        safety = robot.config.safety
+        super().__init__(
+            OBJECT_NAME,
+            min_confidence=safety.min_confidence,
+            thresholds={
+                str(name): value for name, value in safety.min_confidence_per_command.items()
+            },
+            heartbeat_timeout_s=safety.status_timeout_s,
+            clock=robot.clock,
+        )
+        self._robot = robot
+
+    def on_command(self, command: str, confidence: float) -> None:
+        del confidence
+        self._robot._apply(cast("CommandName", command))
+
+    def stop(self) -> None:
+        self._robot._stop_command()
+
+    def context_allows_action(self) -> bool:
+        return True
 
 
 def _wrap(angle: float) -> float:

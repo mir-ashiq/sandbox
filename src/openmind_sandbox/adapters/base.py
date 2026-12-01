@@ -5,17 +5,18 @@ bring the object to a safe state (:meth:`Adapter.stop`). Everything else is done
 here and cannot be overridden (see ``docs/protocol.md`` of OpenMind Core, section 4):
 
 1. nothing is executed before a ``running`` status was received; :meth:`stop` is
-   called until then, again when no status arrived for 2 s, and when the decoder
-   reports any other state than ``running``;
-2. commands below ``min_confidence`` are ignored; ``rest`` has no threshold,
-   since stopping is never risky;
+   called until then, again when no status arrived for 2 s (or the shorter
+   ``heartbeat_timeout_s``), and when the decoder reports any other state than
+   ``running``;
+2. commands below their threshold (``thresholds``, else ``min_confidence``) are
+   ignored and counted; ``rest`` has no threshold, since stopping is never risky;
 3. commands whose ``seq`` is not newer than the last accepted one are ignored;
 4. ``action`` is contextual: it is forwarded only when
    :meth:`Adapter.context_allows_action` says so;
-5. an invalid message on an OpenMind topic stops the object, and commands are
-   refused until the next valid ``running`` status (the same rule as the mock
-   robot); a message on another topic is not addressed to the object and is
-   ignored;
+5. an invalid message on an OpenMind topic, or any other fault reported with
+   :meth:`Adapter.fault` (a lost broker), stops the object, and commands are
+   refused until the next valid ``running`` status; a message on another topic is
+   not addressed to the object and is ignored;
 6. optionally (``confirm_action=True``), ``action`` needs two accepted commands
    within ``confirm_window_s``: the first only arms it (event ``action_armed``,
    hook :meth:`Adapter.on_action_armed`), the second executes it (event
@@ -24,7 +25,8 @@ here and cannot be overridden (see ``docs/protocol.md`` of OpenMind Core, sectio
    ``rest`` between the two gestures.
 
 The adapter takes its time from an injectable clock and publishes through an
-injectable callable, so it is tested without a broker.
+injectable callable, so it is tested without a broker. Messages already decoded
+by the caller go through :meth:`Adapter.receive`.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ import logging
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Final, final
 
 from openmind_protocol import (
@@ -63,6 +65,8 @@ class Adapter(ABC):
     Args:
         name: Identifier of the object, used as ``object`` in the events.
         min_confidence: Commands below this confidence are ignored (``rest`` is not).
+        thresholds: Per-command confidence thresholds, overriding
+            ``min_confidence`` for the commands they name (``rest`` stays exempt).
         publish: Called with every message to publish (``MqttLink.publish`` in
             :meth:`run`). Without it, events are dropped.
         clock: Monotonic time source, for tests.
@@ -70,6 +74,8 @@ class Adapter(ABC):
             before :meth:`on_action` runs. Off by default; recommended for objects
             acting in the real world when the action cannot be undone.
         confirm_window_s: Seconds during which the second ``action`` confirms.
+        heartbeat_timeout_s: Seconds without ``running`` status after which the
+            object is stopped; at most the 2 s of the protocol.
     """
 
     def __init__(
@@ -80,9 +86,13 @@ class Adapter(ABC):
         clock: Callable[[], float] = time.monotonic,
         confirm_action: bool = False,
         confirm_window_s: float = 5.0,
+        thresholds: Mapping[str, float] | None = None,
+        heartbeat_timeout_s: float = HEARTBEAT_TIMEOUT_S,
     ) -> None:
         if confirm_window_s <= 0:
             raise ValueError("confirm_window_s must be positive")
+        if not 0 < heartbeat_timeout_s <= HEARTBEAT_TIMEOUT_S:
+            raise ValueError(f"heartbeat_timeout_s must be in (0, {HEARTBEAT_TIMEOUT_S}]")
         self.name = name
         self.confirm_action = confirm_action
         self.confirm_window_s = confirm_window_s
@@ -91,10 +101,14 @@ class Adapter(ABC):
         self._clock = clock
         # Thresholds are applied here (rest is exempt), so the watchdog only
         # checks the heartbeat and the order of the commands.
-        self._watchdog = Watchdog(min_confidence=0.0, timeout=HEARTBEAT_TIMEOUT_S, clock=clock)
+        self._watchdog = Watchdog(min_confidence=0.0, timeout=heartbeat_timeout_s, clock=clock)
         self.min_confidence = min_confidence
+        self.thresholds: dict[str, float] = dict(thresholds or {})
+        #: Commands ignored because their confidence was below their threshold.
+        self.ignored_low_confidence = 0
         self._stopped = False
-        self._fault = False  # invalid message seen; cleared by a running status
+        self._fault: str | None = None  # cleared by a running status
+        self._decoder_state: str | None = None
         self._lock = threading.RLock()
 
     # -- hooks for subclasses ------------------------------------------------------
@@ -146,6 +160,31 @@ class Adapter(ABC):
 
     @final
     @property
+    def heartbeat_alive(self) -> bool:
+        """Whether a ``running`` status arrived within the heartbeat timeout."""
+        return self._watchdog.alive
+
+    @final
+    @property
+    def decoder_state(self) -> str | None:
+        """State of the last status received (``None`` before the first one)."""
+        return self._decoder_state
+
+    @final
+    @property
+    def fault_reason(self) -> str | None:
+        """Why commands are refused until the next ``running`` status, if they are."""
+        return self._fault
+
+    @final
+    def threshold(self, command: str) -> float:
+        """Minimum confidence of ``command``; ``rest`` has none."""
+        if command == "rest":
+            return 0.0
+        return self.thresholds.get(command, self.min_confidence)
+
+    @final
+    @property
     def stopped(self) -> bool:
         """Whether the object is in its safe state (until a command is applied)."""
         return self._stopped
@@ -160,16 +199,30 @@ class Adapter(ABC):
             return
         except ProtocolError as error:
             log.warning("invalid message on %s, stopping: %s", topic, error)
-            with self._lock:
-                self._fault = True
-                self._cancel_armed("invalid_message")
-                self._enter_safe_state()
+            self.fault("invalid_message")
             return
+        self.receive(message)
+
+    @final
+    def receive(self, message: Message) -> None:
+        """Process a message already decoded and validated (``status`` or ``command``)."""
         with self._lock:
             if isinstance(message, Status):
                 self._on_status(message)
             elif isinstance(message, Command):
                 self._on_command(message)
+
+    @final
+    def fault(self, reason: str) -> None:
+        """Stop and refuse commands until the next ``running`` status.
+
+        Called on an invalid message (``invalid_message``); call it with your own
+        reason on other faults, such as a lost broker (``disconnected``).
+        """
+        with self._lock:
+            self._fault = reason
+            self._cancel_armed(reason)
+            self._enter_safe_state()
 
     @final
     def tick(self, now: float | None = None) -> None:
@@ -222,8 +275,9 @@ class Adapter(ABC):
             # The decoder was silent (or restarted): its seq starts over.
             self._watchdog.reset_sequence()
         self._watchdog.on_status(status)
+        self._decoder_state = status.state
         if status.state == "running":
-            self._fault = False
+            self._fault = None
         else:
             self._cancel_armed("decoder_not_running")
             self._enter_safe_state()
@@ -233,9 +287,10 @@ class Adapter(ABC):
         if not self._watchdog.alive:
             self._cancel_armed("heartbeat_lost")
             return
-        if self._fault:
-            return  # stopped on an invalid message: wait for a running status
-        if name != "rest" and command.confidence < self.min_confidence:
+        if self._fault is not None:
+            return  # stopped on a fault: wait for a running status
+        if command.confidence < self.threshold(name):
+            self.ignored_low_confidence += 1
             return
         if not self._watchdog.accept(command):
             return  # stale or duplicate seq

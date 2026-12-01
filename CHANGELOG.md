@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   perform a double clench, 3 s left the user about 1 s to start the second
   gesture. The decoder cadence fixture gains a `slow` scenario (second `action`
   3.5 s after the first, now confirmed).
+- The mock robot is built on `Adapter`: its safety rules (heartbeat, thresholds,
+  `seq`, faults) are no longer a separate copy. Its behaviour and API are
+  unchanged.
 
 ### Fixed
 
@@ -31,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Adapter` options for objects with their own settings: per-command
+  `thresholds`, a shorter `heartbeat_timeout_s`, `fault(reason)` for faults other
+  than an invalid message (a lost broker), `receive()` for messages already
+  decoded, and the `heartbeat_alive`, `decoder_state`, `fault_reason` and
+  `ignored_low_confidence` read-outs.
 - Godot cockpit: optional confirmation of `action` (`ActionConfirmation`, in the
   shared `ObjectController`), with the rules of the Python `Adapter`. The
   wheelchair doors use it: the first `action` in front of a door arms it, a

@@ -10,16 +10,22 @@ They are those of the protocol (OpenMind Core, `docs/protocol.md`, section 4)
 and cannot be switched off by a subclass:
 
 - nothing happens before a `running` status was received;
-- no status for 2 s, or a status other than `running`: `stop()` is called (once,
-  not repeatedly), and commands are refused until the decoder runs again;
-- a command below `min_confidence` (default 0.7) is ignored; `rest` always
-  passes, since stopping is never risky;
+- no status for 2 s (or a shorter `heartbeat_timeout_s`), or a status other than
+  `running`: `stop()` is called (once, not repeatedly), and commands are refused
+  until the decoder runs again;
+- a command below `min_confidence` (default 0.7), or below its own value in
+  `thresholds` (e.g. `{"action": 0.85}`), is ignored and counted in
+  `ignored_low_confidence`; `rest` always passes, since stopping is never risky;
 - a command whose `seq` is not newer than the last one is ignored;
 - `action` is contextual: it only reaches you if `context_allows_action()` is
   true (default: false);
 - an invalid message on an OpenMind topic is logged and stops the object:
   `stop()` is called and commands are refused until the next valid `running`
-  status, as on the mock robot. A message on another topic is ignored.
+  status. A message on another topic is ignored. Call `fault("disconnected")`
+  for other faults (a lost broker) to get the same behaviour.
+
+The mock robot (`mock_robot.py`) is built on these rules: it is a complete
+example with per-command thresholds and a U-turn as `action`.
 
 ## Confirming `action` (optional)
 
