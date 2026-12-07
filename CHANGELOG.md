@@ -140,6 +140,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Courses in `scenarios/courses/` (YAML, validated), `mock-robot --course`,
   and `openmind-sandbox export-godot` writing JSON copies of `robot.yaml` and
   the courses for Godot (a test checks they are up to date).
+- Troubleshooting section in `docs/dev-broker.md`: port conflicts on 1883 or
+  9001 (find the process, change the port), missing Docker, a one-message
+  publish/subscribe check that the broker is up, and the WebSocket URLs of the
+  bridge (`ws://127.0.0.1:8780`) and of the broker (`ws://localhost:9001`).
 
 ### Changed
 
